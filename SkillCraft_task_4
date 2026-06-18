@@ -1,0 +1,426 @@
+"""
+Hand Gesture Recognition Model
+================================
+SkillCraft Technology Internship Task
+
+Dataset  : gesture_small/ (1697 images, 10 gesture classes, 50×50 px)
+Approach : HOG Features + SVM Classifier (OpenCV + scikit-learn pipeline)
+Author   : Keshav
+"""
+
+import os
+import re
+import glob
+import warnings
+warnings.filterwarnings("ignore")
+
+import cv2
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
+import seaborn as sns
+from sklearn.svm import SVC
+from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.metrics import (classification_report, confusion_matrix,
+                             accuracy_score)
+from sklearn.pipeline import Pipeline
+import joblib
+
+# ─────────────────────────────────────────────
+# CONFIG
+# ─────────────────────────────────────────────
+DATA_DIR = "gesture_small"
+IMG_SIZE   = (64, 64)          # resize for HOG
+MODEL_PATH = "gesture_svm_model.pkl"
+RANDOM_SEED = 42
+
+GESTURE_NAMES = {
+    1:  "Gesture 1 (Palm)",
+    2:  "Gesture 2 (L)",
+    3:  "Gesture 3 (Fist)",
+    4:  "Gesture 4 (Fist Moved)",
+    5:  "Gesture 5 (Thumb)",
+    6:  "Gesture 6 (Index)",
+    7:  "Gesture 7 (OK)",
+    8:  "Gesture 8 (Palm Moved)",
+    9:  "Gesture 9 (C)",
+    10: "Gesture 10 (Down)",
+}
+
+# ─────────────────────────────────────────────
+# 1. HOG FEATURE EXTRACTION
+# ─────────────────────────────────────────────
+def extract_hog_features(image):
+    """Extract HOG features using OpenCV."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+    gray = cv2.resize(gray, IMG_SIZE)
+
+    # Enhance contrast
+    gray = cv2.equalizeHist(gray)
+
+    # HOG descriptor
+    hog = cv2.HOGDescriptor(
+        _winSize    = IMG_SIZE,
+        _blockSize  = (16, 16),
+        _blockStride= (8, 8),
+        _cellSize   = (8, 8),
+        _nbins      = 9
+    )
+    features = hog.compute(gray).flatten()
+    return features
+
+
+# ─────────────────────────────────────────────
+# 2. DATASET LOADING
+# ─────────────────────────────────────────────
+def load_dataset(data_dir):
+
+    print(f"[INFO] Loading dataset from: {os.path.abspath(data_dir)}")
+
+    image_paths = glob.glob(os.path.join(data_dir, "*.jpg"))
+    print(f"[INFO] Images found: {len(image_paths)}")
+
+    X, y = [], []
+    skipped = 0
+
+    for path in image_paths:
+        fname = os.path.basename(path)
+
+        match = re.match(r'^(\d+)\(', fname)
+        if not match:
+            skipped += 1
+            continue
+
+        label = int(match.group(1))
+
+        img = cv2.imread(path)
+        if img is None:
+            skipped += 1
+            continue
+
+        features = extract_hog_features(img)
+        X.append(features)
+        y.append(label)
+
+    X = np.array(X)
+    y = np.array(y)
+
+    print(f"[INFO] Loaded {len(X)} samples | Skipped: {skipped}")
+
+    if len(X) == 0:
+        raise ValueError(
+            f"No images loaded from '{data_dir}'. "
+            f"Found {len(image_paths)} image files."
+        )
+
+    print(f"[INFO] Feature vector size: {X.shape[1]}")
+    print(f"[INFO] Classes found: {sorted(np.unique(y))}")
+
+    return X, y
+
+# ─────────────────────────────────────────────
+# 3. MODEL TRAINING
+# ─────────────────────────────────────────────
+def train_model(X_train, y_train):
+    print("\n[INFO] Training SVM classifier...")
+    pipeline = Pipeline([
+        ("scaler", StandardScaler()),
+        ("svm",    SVC(kernel="rbf", C=10, gamma="scale",
+                       probability=True, random_state=RANDOM_SEED))
+    ])
+    pipeline.fit(X_train, y_train)
+    print("[INFO] Training complete.")
+    return pipeline
+
+
+# ─────────────────────────────────────────────
+# 4. EVALUATION
+# ─────────────────────────────────────────────
+def evaluate_model(model, X_test, y_test):
+    print("\n[INFO] Evaluating model...")
+    y_pred    = model.predict(X_test)
+    acc       = accuracy_score(y_test, y_pred)
+    class_ids = sorted(np.unique(y_test))
+    names     = [GESTURE_NAMES.get(c, str(c)) for c in class_ids]
+
+    print(f"\n{'='*55}")
+    print(f"  Overall Test Accuracy : {acc*100:.2f}%")
+    print(f"{'='*55}")
+    print("\nClassification Report:")
+    print(classification_report(y_test, y_pred, target_names=names))
+    return y_pred, acc
+
+
+# ─────────────────────────────────────────────
+# 5. VISUALISATIONS
+# ─────────────────────────────────────────────
+def plot_class_distribution(y):
+    labels, counts = np.unique(y, return_counts=True)
+    names = [GESTURE_NAMES.get(l, str(l)) for l in labels]
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    bars = ax.bar(names, counts,
+                  color=plt.cm.tab10(np.linspace(0, 1, len(labels))),
+                  edgecolor="white", linewidth=0.8)
+    for bar, cnt in zip(bars, counts):
+        ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 2,
+                str(cnt), ha="center", va="bottom", fontsize=9, fontweight="bold")
+
+    ax.set_title("Class Distribution in Dataset", fontsize=14, fontweight="bold")
+    ax.set_xlabel("Gesture Class")
+    ax.set_ylabel("Number of Samples")
+    plt.xticks(rotation=30, ha="right", fontsize=8)
+    plt.tight_layout()
+    plt.savefig("01_class_distribution.png", dpi=150)
+    plt.close()
+    print("[SAVED] 01_class_distribution.png")
+
+
+def plot_sample_images(data_dir):
+    """Show one sample image per gesture class."""
+    fig, axes = plt.subplots(2, 5, figsize=(14, 6))
+    axes = axes.flatten()
+
+    for idx, (cls, name) in enumerate(GESTURE_NAMES.items()):
+        pattern = os.path.join(data_dir, f"{cls}(*_S.jpg")
+        imgs = glob.glob(os.path.join(data_dir, f"{cls}(*").replace("(*", "(") + "*.jpg")
+        if not imgs:
+            imgs = glob.glob(os.path.join(data_dir, "*.jpg"))
+            imgs = [p for p in imgs if re.match(rf'^{cls}\(', os.path.basename(p))]
+        if imgs:
+            img = cv2.imread(imgs[0])
+            img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            axes[idx].imshow(img_rgb, cmap="gray")
+        axes[idx].set_title(name, fontsize=7, fontweight="bold")
+        axes[idx].axis("off")
+
+    plt.suptitle("Sample Images per Gesture Class", fontsize=13, fontweight="bold")
+    plt.tight_layout()
+    plt.savefig("02_sample_images.png", dpi=150)
+    plt.close()
+    print("[SAVED] 02_sample_images.png")
+
+
+def plot_hog_visualization(data_dir):
+    """Visualise HOG on 4 sample images."""
+    image_paths = glob.glob(os.path.join(data_dir, "*.jpg"))[:4]
+    fig, axes = plt.subplots(4, 2, figsize=(8, 14))
+
+    for row, path in enumerate(image_paths):
+        fname = os.path.basename(path)
+        match = re.match(r'^(\d+)\(', fname)
+        cls   = int(match.group(1)) if match else 0
+        name  = GESTURE_NAMES.get(cls, str(cls))
+
+        img    = cv2.imread(path)
+        gray   = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        gray   = cv2.resize(gray, IMG_SIZE)
+        eq     = cv2.equalizeHist(gray)
+
+        # Compute HOG and visualise via gradient magnitude
+        gx = cv2.Sobel(eq, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(eq, cv2.CV_32F, 0, 1, ksize=3)
+        mag, _ = cv2.cartToPolar(gx, gy)
+        mag_norm = cv2.normalize(mag, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+
+        axes[row, 0].imshow(eq,       cmap="gray")
+        axes[row, 0].set_title(f"Original: {name}", fontsize=8)
+        axes[row, 0].axis("off")
+
+        axes[row, 1].imshow(mag_norm, cmap="hot")
+        axes[row, 1].set_title("HOG Gradient Magnitude", fontsize=8)
+        axes[row, 1].axis("off")
+
+    plt.suptitle("HOG Feature Visualisation", fontsize=13, fontweight="bold")
+    plt.tight_layout()
+    plt.savefig("03_hog_visualization.png", dpi=150)
+    plt.close()
+    print("[SAVED] 03_hog_visualization.png")
+
+
+def plot_confusion_matrix(y_test, y_pred):
+    labels    = sorted(np.unique(y_test))
+    names     = [GESTURE_NAMES.get(l, str(l)) for l in labels]
+    cm        = confusion_matrix(y_test, y_pred, labels=labels)
+    cm_norm   = cm.astype(float) / cm.sum(axis=1, keepdims=True)
+
+    fig, axes = plt.subplots(1, 2, figsize=(18, 7))
+
+    for ax, data, title, fmt in [
+        (axes[0], cm,      "Confusion Matrix (Counts)",      "d"),
+        (axes[1], cm_norm, "Confusion Matrix (Normalised)",  ".2f"),
+    ]:
+        cmap = "Blues" if fmt == "d" else "YlOrRd"
+        sns.heatmap(data, annot=True, fmt=fmt, cmap=cmap,
+                    xticklabels=names, yticklabels=names,
+                    linewidths=0.5, ax=ax, annot_kws={"size": 7})
+        ax.set_title(title, fontsize=12, fontweight="bold")
+        ax.set_xlabel("Predicted", fontsize=10)
+        ax.set_ylabel("True",      fontsize=10)
+        ax.tick_params(axis="x", rotation=35, labelsize=7)
+        ax.tick_params(axis="y", rotation=0,  labelsize=7)
+
+    plt.tight_layout()
+    plt.savefig("04_confusion_matrix.png", dpi=150)
+    plt.close()
+    print("[SAVED] 04_confusion_matrix.png")
+
+
+def plot_per_class_accuracy(y_test, y_pred):
+    labels  = sorted(np.unique(y_test))
+    names   = [GESTURE_NAMES.get(l, str(l)) for l in labels]
+    cm      = confusion_matrix(y_test, y_pred, labels=labels)
+    per_cls = cm.diagonal() / cm.sum(axis=1) * 100
+
+    colors  = ["#2ecc71" if v >= 80 else "#e67e22" if v >= 60 else "#e74c3c"
+                for v in per_cls]
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    bars    = ax.bar(names, per_cls, color=colors, edgecolor="white")
+    ax.axhline(80, linestyle="--", color="green",  alpha=0.6, label="80% threshold")
+    ax.axhline(60, linestyle="--", color="orange", alpha=0.6, label="60% threshold")
+
+    for bar, val in zip(bars, per_cls):
+        ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.5,
+                f"{val:.1f}%", ha="center", va="bottom", fontsize=8, fontweight="bold")
+
+    ax.set_ylim(0, 110)
+    ax.set_title("Per-Class Accuracy", fontsize=14, fontweight="bold")
+    ax.set_xlabel("Gesture Class")
+    ax.set_ylabel("Accuracy (%)")
+    ax.legend()
+    plt.xticks(rotation=30, ha="right", fontsize=8)
+    plt.tight_layout()
+    plt.savefig("05_per_class_accuracy.png", dpi=150)
+    plt.close()
+    print("[SAVED] 05_per_class_accuracy.png")
+
+
+def plot_prediction_samples(model, data_dir, n=10):
+    """Visualise random predictions on test images."""
+    image_paths = glob.glob(os.path.join(data_dir, "*.jpg"))
+    np.random.seed(42)
+    chosen = np.random.choice(image_paths, n, replace=False)
+
+    fig, axes = plt.subplots(2, 5, figsize=(15, 7))
+    axes = axes.flatten()
+
+    for ax, path in zip(axes, chosen):
+        fname = os.path.basename(path)
+        match = re.match(r'^(\d+)\(', fname)
+        true_cls = int(match.group(1)) if match else 0
+
+        img   = cv2.imread(path)
+        feat  = extract_hog_features(img).reshape(1, -1)
+        pred  = model.predict(feat)[0]
+        conf  = model.predict_proba(feat).max() * 100
+
+        img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        ax.imshow(img_rgb)
+        color  = "green" if pred == true_cls else "red"
+        status = "✓" if pred == true_cls else "✗"
+        ax.set_title(
+            f"True: {GESTURE_NAMES.get(true_cls, str(true_cls))}\n"
+            f"Pred: {GESTURE_NAMES.get(pred, str(pred))} {status} ({conf:.0f}%)",
+            fontsize=7, color=color, fontweight="bold"
+        )
+        ax.axis("off")
+
+    plt.suptitle("Sample Predictions (Green=Correct, Red=Wrong)",
+                 fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    plt.savefig("06_sample_predictions.png", dpi=150)
+    plt.close()
+    print("[SAVED] 06_sample_predictions.png")
+
+
+# ─────────────────────────────────────────────
+# 6. REAL-TIME WEBCAM DEMO (optional)
+# ─────────────────────────────────────────────
+def realtime_demo(model):
+    """
+    Press 'q' to quit.
+    Requires a webcam. Adjust ROI box if needed.
+    """
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        print("[WARNING] Webcam not found. Skipping real-time demo.")
+        return
+
+    print("\n[INFO] Real-time demo started. Press 'q' to quit.")
+    ROI = (100, 100, 300, 300)   # (x, y, x2, y2)
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+
+        frame = cv2.flip(frame, 1)
+        x1, y1, x2, y2 = ROI
+        roi = frame[y1:y2, x1:x2]
+
+        feat = extract_hog_features(roi).reshape(1, -1)
+        pred = model.predict(feat)[0]
+        conf = model.predict_proba(feat).max() * 100
+        label = GESTURE_NAMES.get(pred, str(pred))
+
+        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        cv2.putText(frame, f"{label} ({conf:.0f}%)",
+                    (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.8, (0, 255, 0), 2)
+        cv2.imshow("Hand Gesture Recognition | Press Q to quit", frame)
+
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+
+    cap.release()
+    cv2.destroyAllWindows()
+
+
+# ─────────────────────────────────────────────
+# MAIN
+# ─────────────────────────────────────────────
+if __name__ == "__main__":
+    print("=" * 55)
+    print("  Hand Gesture Recognition — SkillCraft Technology")
+    print("=" * 55)
+
+    # Load
+    X, y = load_dataset(DATA_DIR)
+
+    # Visualise dataset
+    plot_class_distribution(y)
+    plot_sample_images(DATA_DIR)
+    plot_hog_visualization(DATA_DIR)
+
+    # Split
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=RANDOM_SEED, stratify=y
+    )
+    print(f"\n[INFO] Train: {len(X_train)} | Test: {len(X_test)}")
+
+    # Train
+    model = train_model(X_train, y_train)
+
+    # Evaluate
+    y_pred, acc = evaluate_model(model, X_test, y_test)
+
+    # Cross-validation
+    cv_scores = cross_val_score(model, X, y, cv=5, scoring="accuracy")
+    print(f"\n5-Fold Cross-Validation Accuracy: {cv_scores.mean()*100:.2f}% "
+          f"(± {cv_scores.std()*100:.2f}%)")
+
+    # Plots
+    plot_confusion_matrix(y_test, y_pred)
+    plot_per_class_accuracy(y_test, y_pred)
+    plot_prediction_samples(model, DATA_DIR)
+
+    # Save model
+    joblib.dump(model, MODEL_PATH)
+    print(f"\n[SAVED] Model saved → {MODEL_PATH}")
+
+    # Optional: uncomment to run webcam demo
+    # realtime_demo(model)
+
+    print("\n[DONE] All outputs saved successfully.")
